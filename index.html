@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="UTF-8">
+<title>Fejlesztői Teszt</title>
+
+<link rel="stylesheet" href="style.css">
+
+<!-- jsPDF -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<!-- MD5 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+
+<!-- Unicode font -->
+<script src="fonts/roboto-base64.js?v=1"></script>
+
+<style>
+.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<header class="app-header">
+  <img src="logo-rrsoftware.svg" class="logo">
+  <h1>Fejlesztői Teszt</h1>
+</header>
+
+<div id="start">
+  <input id="candidateName" placeholder="Név">
+  <select id="tech">
+    <option value="java">Java</option>
+    <option value="angular">Angular</option>
+  </select>
+  <select id="level">
+    <option value="junior">Junior</option>
+    <option value="medior">Medior</option>
+    <option value="senior">Senior</option>
+  </select>
+  <button id="startBtn">Indítás</button>
+</div>
+
+<div id="exam" class="hidden">
+  <div id="timer">40:00</div>
+  <div class="progress-container">
+    <div id="timeProgress" class="progress-bar"></div>
+  </div>
+
+  <form id="quiz"></form>
+  <button id="submitBtn">Leadás</button>
+</div>
+
+<div id="result" class="hidden">
+  <pre id="summary"></pre>
+  <button onclick="exportPDF()">PDF export</button>
+  <button onclick="exportCSV()">CSV export</button>
+</div>
+
+<script>
+/* ================== GLOBALS ================== */
+const TOTAL_TIME = 40 * 60;
+
+let QUESTION_POOL = [];
+let selectedQuestions = [];
+let timeLeft = TOTAL_TIME;
+let timerInterval = null;
+let EXPORT_DATA = null;
+
+let examStarted = false;
+let tabSwitchCount = 0;
+let forcedFail = false;
+
+/* ================== DOM READY ================== */
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("startBtn").onclick = startQuiz;
+  document.getElementById("submitBtn").onclick = submitQuiz;
+});
+
+/* ================== LOAD QUESTIONS ================== */
+function loadQuestions(tech, level) {
+  const old = document.getElementById("questionScript");
+  if (old) old.remove();
+
+  const s = document.createElement("script");
+  s.id = "questionScript";
+  s.src = `questions-${tech}-${level}-hashed.js`;
+
+  s.onload = () => {
+    if (!window.QUESTION_POOL || window.QUESTION_POOL.length === 0) {
+      alert("Hibás kérdésfájl!");
+      return;
+    }
+    QUESTION_POOL = window.QUESTION_POOL;
+    startExam();
+  };
+
+  s.onerror = () => alert("Nem sikerült betölteni a kérdésfájlt!");
+
+  document.head.appendChild(s);
+}
+
+/* ================== START ================== */
+function startQuiz() {
+  const name = candidateName.value.trim();
+  if (!name) return alert("Add meg a neved!");
+
+  loadQuestions(tech.value, level.value);
+}
+
+/* ================== INIT EXAM ================== */
+function startExam() {
+  examStarted = true;
+
+  selectedQuestions = [...QUESTION_POOL]
+    .sort(() => 0.5 - Math.random())
+    .slice(0, 30);
+
+  start.classList.add("hidden");
+  exam.classList.remove("hidden");
+
+  renderQuestions();
+  startTimer();
+}
+
+/* ================== RENDER ================== */
+function renderQuestions() {
+  quiz.innerHTML = "";
+
+  selectedQuestions.forEach((q, i) => {
+    const div = document.createElement("div");
+    div.className = "question";
+
+    div.innerHTML =
+      `<p>${i + 1}. ${q.q}</p>` +
+      q.a.map((a, j) =>
+        `<label class="answer">
+          <input type="radio" name="q${i}" value="${j}">
+          ${a}
+        </label>`
+      ).join("");
+
+    quiz.appendChild(div);
+  });
+}
+
+/* ================== TIMER ================== */
+function startTimer() {
+  timeLeft = TOTAL_TIME;
+
+  timerInterval = setInterval(() => {
+    timeLeft--;
+
+    timer.textContent =
+      Math.floor(timeLeft / 60) + ":" +
+      String(timeLeft % 60).padStart(2, "0");
+
+    timeProgress.style.width =
+      (timeLeft / TOTAL_TIME * 100) + "%";
+
+    if (timeLeft <= 0) submitQuiz();
+  }, 1000);
+}
+
+/* ================== HASH CHECK ================== */
+function isCorrect(q, index) {
+  const raw = index + "|" + q.q;
+  return CryptoJS.MD5(raw).toString() === q.h;
+}
+
+function getCorrectAnswerText(q) {
+  for (let i = 0; i < q.a.length; i++) {
+    if (isCorrect(q, i)) return q.a[i];
+  }
+  return "";
+}
+
+/* ================== SUBMIT ================== */
+function submitQuiz() {
+  clearInterval(timerInterval);
+  examStarted = false;
+
+  let score = 0;
+  let rows = [];
+
+  selectedQuestions.forEach((q, i) => {
+    const checked = document.querySelector(`input[name="q${i}"]:checked`);
+    const userIndex = checked ? Number(checked.value) : null;
+    const correct = userIndex !== null && isCorrect(q, userIndex);
+
+    if (correct) score++;
+
+    rows.push({
+      question: q.q,
+      user: userIndex !== null ? q.a[userIndex] : "",
+      correct: getCorrectAnswerText(q),
+      ok: correct ? "IGEN" : "NEM"
+    });
+  });
+
+  EXPORT_DATA = {
+    name: candidateName.value,
+    tech: tech.value,
+    level: level.value,
+    date: new Date().toISOString().slice(0, 10),
+    score,
+    rows,
+    forcedFail
+  };
+
+  exam.classList.add("hidden");
+  result.classList.remove("hidden");
+
+  summary.textContent =
+`Név: ${EXPORT_DATA.name}
+Technológia: ${EXPORT_DATA.tech}
+Szint: ${EXPORT_DATA.level}
+Dátum: ${EXPORT_DATA.date}
+Eredmény: ${EXPORT_DATA.score} / 30` +
+(forcedFail ? "\n⚠️ Automatikus lezárás tabváltás miatt." : "");
+}
+
+/* ================== TAB SWITCH ================== */
+document.addEventListener("visibilitychange", () => {
+  if (!examStarted || forcedFail) return;
+
+  if (document.hidden && ++tabSwitchCount >= 2) {
+    forcedFail = true;
+    alert("Tabváltás miatt a teszt lezárva.");
+    submitQuiz();
+  }
+});
+
+/* ================== CSV ================== */
+function exportCSV() {
+  let csv = "Kérdés,Válasz,Helyes válasz,Helyes?\n";
+  EXPORT_DATA.rows.forEach(r => {
+    csv += `"${r.question}","${r.user}","${r.correct}",${r.ok}\n`;
+  });
+
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type:"text/csv"}));
+  a.download = "eredmeny.csv";
+  a.click();
+}
+
+/* ================== PDF ================== */
+function exportPDF() {
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF();
+
+  pdf.addFileToVFS("Roboto.ttf", window.robotoFont);
+  pdf.addFont("Roboto.ttf", "Roboto", "normal");
+  pdf.setFont("Roboto");
+
+  let y = 10;
+  pdf.text(`Név: ${EXPORT_DATA.name}`, 10, y); y+=6;
+  pdf.text(`Eredmény: ${EXPORT_DATA.score}/30`, 10, y); y+=10;
+
+  EXPORT_DATA.rows.forEach((r,i)=>{
+    if (y>270){pdf.addPage();y=10;}
+    pdf.text(`${i+1}. ${r.question}`,10,y);y+=6;
+    pdf.text(`Válasz: ${r.user}`,14,y);y+=6;
+    pdf.text(`Helyes: ${r.correct}`,14,y);y+=8;
+  });
+
+  pdf.save("eredmeny.pdf");
+}
+</script>
+
+</body>
+</html>
